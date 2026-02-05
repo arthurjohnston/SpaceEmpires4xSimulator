@@ -194,7 +194,7 @@ function makeGroup(typeKey) {
   const g = {
     id: nextId++,
     type: typeKey,
-    quantity: typeKey === 'MINE' ? 1 : 1,
+    quantity: 1,
     attackTech: 0,
     defenseTech: 0,
     tacticsTech: 0,
@@ -518,8 +518,8 @@ function simulateCombat(verbose) {
   atkShips = atkShips.filter(s => !s.isMine);
   defShips = defShips.filter(s => !s.isMine);
 
-  if (atkShips.length === 0 && defShips.length === 0) {
-    return { winner: 'draw', log: ['No combat ships on either side.'], rounds: 0, atkSurvivors: 0, defSurvivors: 0 };
+  if (atkShips.length === 0 && defShips.length === 0 && atkMines.length === 0 && defMines.length === 0) {
+    return { winner: 'draw', log: ['No combat units on either side.'], rounds: 0, atkSurvivors: 0, defSurvivors: 0 };
   }
 
   // ── Pre-combat: Minesweeping & Detonation ──
@@ -697,17 +697,18 @@ function runSingleCombat() {
   const result = simulateCombat(true);
   const el = document.getElementById('combat-log');
   el.innerHTML = result.log.join('<br>');
-  el.scrollTop = 0;
+  el.scrollTop = el.scrollHeight;
 }
 
 function runBatchCombat(n) {
-  let atkWins = 0, defWins = 0, draws = 0;
+  let atkWins = 0, defWins = 0, draws = 0, stalemates = 0;
   let totalRounds = 0, totalAtkSurv = 0, totalDefSurv = 0;
 
   for (let i = 0; i < n; i++) {
     const r = simulateCombat(false);
     if (r.winner === 'attacker') { atkWins++; totalAtkSurv += r.atkSurvivors; }
     else if (r.winner === 'defender') { defWins++; totalDefSurv += r.defSurvivors; }
+    else if (r.winner === 'ongoing') stalemates++;
     else draws++;
     totalRounds += r.rounds;
   }
@@ -715,6 +716,7 @@ function runBatchCombat(n) {
   const atkPct = ((atkWins / n) * 100).toFixed(1);
   const defPct = ((defWins / n) * 100).toFixed(1);
   const drawPct = ((draws / n) * 100).toFixed(1);
+  const stalePct = ((stalemates / n) * 100).toFixed(1);
   const avgRounds = (totalRounds / n).toFixed(1);
   const avgAtkSurv = atkWins > 0 ? (totalAtkSurv / atkWins).toFixed(1) : '0';
   const avgDefSurv = defWins > 0 ? (totalDefSurv / defWins).toFixed(1) : '0';
@@ -726,12 +728,12 @@ function runBatchCombat(n) {
         Results of ${n.toLocaleString()} Simulations
       </div>
       <div class="batch-bar">
-        <div class="atk-bar" style="width:${atkPct}%">${atkPct}%</div>
-        <div class="def-bar" style="width:${defPct}%">${defPct}%</div>
+        <div class="atk-bar" style="width:${atkPct}%">${atkPct > 5 ? atkPct + '%' : ''}</div>
+        <div class="def-bar" style="width:${defPct}%">${defPct > 5 ? defPct + '%' : ''}</div>
       </div>
       <div style="display:flex;justify-content:space-between;font-size:.75rem;color:var(--text-dim)">
         <span style="color:var(--attacker)">Attacker Wins</span>
-        ${draws > 0 ? `<span>Draws: ${drawPct}%</span>` : ''}
+        ${draws > 0 || stalemates > 0 ? `<span>Draws: ${drawPct}%${stalemates > 0 ? ' | Stalemates: ' + stalePct + '%' : ''}</span>` : ''}
         <span style="color:var(--defender)">Defender Wins</span>
       </div>
       <div class="batch-stats">
@@ -756,8 +758,8 @@ function runBatchCombat(n) {
           <div class="value">${avgRounds}</div>
         </div>
         <div class="batch-stat">
-          <div class="label">Draws</div>
-          <div class="value">${draws} (${drawPct}%)</div>
+          <div class="label">Draws / Stalemates</div>
+          <div class="value">${draws + stalemates} (${((draws + stalemates) / n * 100).toFixed(1)}%)</div>
         </div>
       </div>
     </div>
