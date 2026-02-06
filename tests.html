@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>SE4X Tests</title>
+<style>
+body { font-family: 'Cascadia Code', 'Fira Code', monospace; background: #0b0e17; color: #c8cde0; padding: 1.5rem; }
+h1 { font-size: 1.2rem; margin-bottom: 1rem; color: #00b4d8; }
+.pass { color: #22c55e; }
+.fail { color: #ef4444; font-weight: bold; }
+.summary { margin-top: 1.5rem; padding: 1rem; background: #1c2038; border-radius: 6px; font-size: 1.1rem; }
+.test { padding: 0.3rem 0; border-bottom: 1px solid #2a2f4a; }
+.section { margin-top: 1rem; color: #a855f7; font-weight: bold; }
+</style>
+</head>
+<body>
+<h1>Space Empires 4X — Unit Tests</h1>
+<div id="results"></div>
+
+<script>
+// ══════════════════════════════════════════════════════════════════
+// Test Harness (~30 lines)
+// ══════════════════════════════════════════════════════════════════
+let passed = 0, failed = 0;
+const results = document.getElementById('results');
+
+function section(name) {
+  results.innerHTML += `<div class="section">── ${name} ──</div>`;
+}
+
+function test(name, fn) {
+  try {
+    fn();
+    passed++;
+    results.innerHTML += `<div class="test pass">✓ ${name}</div>`;
+  } catch (e) {
+    failed++;
+    results.innerHTML += `<div class="test fail">✗ ${name} — ${e.message}</div>`;
+  }
+}
+
+function assertEqual(actual, expected, msg = '') {
+  if (actual !== expected) {
+    throw new Error(`${msg} Expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+  }
+}
+
+function assertDeepEqual(actual, expected, msg = '') {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    throw new Error(`${msg} Expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+  }
+}
+
+function assertTrue(val, msg = '') {
+  if (!val) throw new Error(msg || 'Expected truthy value');
+}
+
+function assertFalse(val, msg = '') {
+  if (val) throw new Error(msg || 'Expected falsy value');
+}
+
+// ══════════════════════════════════════════════════════════════════
+// Copy of pure logic from index.html (data + functions under test)
+// ══════════════════════════════════════════════════════════════════
+
+const SHIP_TYPES = {
+  SC:   { name:'Scout',         abbr:'SC',   cls:'E', atk:3, def:0, hull:1, cost:6,  specialTechs:['pointDefense'] },
+  DD:   { name:'Destroyer',     abbr:'DD',   cls:'D', atk:4, def:0, hull:1, cost:9,  specialTechs:['scanner'] },
+  CA:   { name:'Cruiser',       abbr:'CA',   cls:'C', atk:4, def:1, hull:2, cost:12, specialTechs:[] },
+  BC:   { name:'Battlecruiser', abbr:'BC',   cls:'B', atk:5, def:1, hull:2, cost:15, specialTechs:[] },
+  BB:   { name:'Battleship',    abbr:'BB',   cls:'A', atk:5, def:2, hull:3, cost:20, specialTechs:[] },
+  DN:   { name:'Dreadnought',   abbr:'DN',   cls:'A', atk:6, def:3, hull:3, cost:24, specialTechs:[] },
+  CV:   { name:'Carrier',       abbr:'CV',   cls:'E', atk:3, def:0, hull:1, cost:12, specialTechs:[] },
+  F:    { name:'Fighter',       abbr:'F',    cls:'E', atk:5, def:0, hull:1, cost:5,  specialTechs:['fighterTech'] },
+  R:    { name:'Raider',        abbr:'R',    cls:'D', atk:4, def:0, hull:2, cost:12, specialTechs:['cloaking'] },
+  BASE: { name:'Base',          abbr:'BASE', cls:'A', atk:7, def:2, hull:3, cost:12, specialTechs:[] },
+  SY:   { name:'Ship Yard',     abbr:'SY',   cls:'C', atk:3, def:0, hull:1, cost:3,  specialTechs:[] },
+  SW:   { name:'Minesweeper',   abbr:'SW',   cls:'E', atk:1, def:0, hull:1, cost:5,  specialTechs:['minesweeperTech'] },
+  MINE: { name:'Mine',          abbr:'MINE', cls:'-', atk:0, def:0, hull:0, cost:5,  specialTechs:[], isMine:true }
+};
+
+const FIGHTER_TECH_STATS = {
+  1: { atk:5, def:0 },
+  2: { atk:6, def:1 },
+  3: { atk:7, def:2 }
+};
+
+const CLASS_ORDER = ['A','B','C','D','E'];
+
+let nextId = 1;
+
+function makeGroup(typeKey) {
+  const t = SHIP_TYPES[typeKey];
+  return {
+    id: nextId++,
+    type: typeKey,
+    quantity: 1,
+    attackTech: 0,
+    defenseTech: 0,
+    tacticsTech: 0,
+    cloaking: typeKey === 'R' ? 1 : 0,
+    scanner: 0,
+    pointDefense: 0,
+    fighterTech: typeKey === 'F' ? 1 : 0,
+    minesweeperTech: typeKey === 'SW' ? 1 : 0
+  };
+}
+
+function effectiveStats(g) {
+  const t = SHIP_TYPES[g.type];
+  if (t.isMine) return { cls:'-', atk:'-', def:'-', hull:'-', tactics:'-' };
+  let baseAtk = t.atk, baseDef = t.def;
+  if (g.type === 'F' && g.fighterTech > 0) {
+    const ft = FIGHTER_TECH_STATS[g.fighterTech] || FIGHTER_TECH_STATS[1];
+    baseAtk = ft.atk;
+    baseDef = ft.def;
+  }
+  return {
+    cls: t.cls,
+    atk: baseAtk + g.attackTech,
+    def: baseDef + g.defenseTech,
+    hull: t.hull,
+    tactics: g.tacticsTech
+  };
+}
+
+function getCombatClass(ship, terrain, round, enemyHasScanners) {
+  if (terrain === 'asteroids' || terrain === 'nebula') return 'E';
+  if (ship.type === 'R' && ship.cloaking > 0 && round === 1 && !enemyHasScanners) {
+    return 'A';
+  }
+  return ship.cls;
+}
+
+function getEffectiveAtk(ship, terrain, round, fleetBonus, targetIsFighter, enemyHasScanners) {
+  let atk = ship.baseAtk;
+  let atkTech = ship.attackTech;
+  if (terrain === 'asteroids') atkTech = 0;
+  atk += atkTech;
+  if (ship.type === 'R' && ship.cloaking > 0 && round === 1 && !enemyHasScanners) {
+    atk += 1;
+  }
+  if (ship.type === 'SC' && ship.pointDefense > 0 && targetIsFighter) {
+    atk += ship.pointDefense;
+  }
+  if (fleetBonus) atk += 1;
+  return atk;
+}
+
+function getEffectiveDef(ship, terrain) {
+  let def = ship.baseDef;
+  let defTech = ship.defenseTech;
+  if (terrain === 'nebula') defTech = 0;
+  return def + defTech;
+}
+
+function selectTarget(shooter, enemies, terrain) {
+  let candidates = enemies.filter(e => !e.destroyed && !e.isMine);
+  const friendlyFighters = enemies.filter(e => !e.destroyed && e.isFighter);
+  if (friendlyFighters.length > 0) {
+    const nonCarrier = candidates.filter(e => !e.isCarrier);
+    if (nonCarrier.length > 0) candidates = nonCarrier;
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => {
+    const aRemain = a.hull - a.damage;
+    const bRemain = b.hull - b.damage;
+    if (a.damage > 0 && b.damage > 0) return aRemain - bRemain;
+    if (a.damage > 0) return -1;
+    if (b.damage > 0) return 1;
+    if (b.baseAtk !== a.baseAtk) return b.baseAtk - a.baseAtk;
+    return a.hull - b.hull;
+  });
+  return candidates[0];
+}
+
+// ══════════════════════════════════════════════════════════════════
+// Tests
+// ══════════════════════════════════════════════════════════════════
+
+section('makeGroup');
+
+test('creates Scout with default values', () => {
+  const g = makeGroup('SC');
+  assertEqual(g.type, 'SC');
+  assertEqual(g.quantity, 1);
+  assertEqual(g.attackTech, 0);
+  assertEqual(g.defenseTech, 0);
+  assertEqual(g.tacticsTech, 0);
+  assertEqual(g.pointDefense, 0);
+});
+
+test('creates Raider with cloaking=1 by default', () => {
+  const g = makeGroup('R');
+  assertEqual(g.cloaking, 1);
+});
+
+test('creates Fighter with fighterTech=1 by default', () => {
+  const g = makeGroup('F');
+  assertEqual(g.fighterTech, 1);
+});
+
+test('creates Minesweeper with minesweeperTech=1 by default', () => {
+  const g = makeGroup('SW');
+  assertEqual(g.minesweeperTech, 1);
+});
+
+section('effectiveStats');
+
+test('Scout base stats: ATK 3, DEF 0, Hull 1, Class E', () => {
+  const g = makeGroup('SC');
+  const s = effectiveStats(g);
+  assertEqual(s.atk, 3);
+  assertEqual(s.def, 0);
+  assertEqual(s.hull, 1);
+  assertEqual(s.cls, 'E');
+});
+
+test('Cruiser with ATK tech 2: ATK = 4 + 2 = 6', () => {
+  const g = makeGroup('CA');
+  g.attackTech = 2;
+  const s = effectiveStats(g);
+  assertEqual(s.atk, 6);
+});
+
+test('Battleship with DEF tech 2: DEF = 2 + 2 = 4', () => {
+  const g = makeGroup('BB');
+  g.defenseTech = 2;
+  const s = effectiveStats(g);
+  assertEqual(s.def, 4);
+});
+
+test('Fighter with fighterTech=2: ATK 6, DEF 1', () => {
+  const g = makeGroup('F');
+  g.fighterTech = 2;
+  const s = effectiveStats(g);
+  assertEqual(s.atk, 6);
+  assertEqual(s.def, 1);
+});
+
+test('Fighter with fighterTech=3 and ATK tech 1: ATK 7+1=8', () => {
+  const g = makeGroup('F');
+  g.fighterTech = 3;
+  g.attackTech = 1;
+  const s = effectiveStats(g);
+  assertEqual(s.atk, 8);
+});
+
+test('Mine returns dashes for all stats', () => {
+  const g = makeGroup('MINE');
+  const s = effectiveStats(g);
+  assertEqual(s.atk, '-');
+  assertEqual(s.def, '-');
+  assertEqual(s.hull, '-');
+  assertEqual(s.cls, '-');
+});
+
+section('getCombatClass');
+
+test('Battleship is Class A in normal terrain', () => {
+  const ship = { type: 'BB', cls: 'A', cloaking: 0 };
+  assertEqual(getCombatClass(ship, 'normal', 1, false), 'A');
+});
+
+test('Asteroids forces all ships to Class E', () => {
+  const ship = { type: 'BB', cls: 'A', cloaking: 0 };
+  assertEqual(getCombatClass(ship, 'asteroids', 1, false), 'E');
+});
+
+test('Nebula forces all ships to Class E', () => {
+  const ship = { type: 'DN', cls: 'A', cloaking: 0 };
+  assertEqual(getCombatClass(ship, 'nebula', 1, false), 'E');
+});
+
+test('Cloaked Raider gets Class A in round 1', () => {
+  const ship = { type: 'R', cls: 'D', cloaking: 1 };
+  assertEqual(getCombatClass(ship, 'normal', 1, false), 'A');
+});
+
+test('Cloaked Raider is Class D in round 2', () => {
+  const ship = { type: 'R', cls: 'D', cloaking: 1 };
+  assertEqual(getCombatClass(ship, 'normal', 2, false), 'D');
+});
+
+test('Cloaked Raider detected by scanners stays Class D', () => {
+  const ship = { type: 'R', cls: 'D', cloaking: 1 };
+  assertEqual(getCombatClass(ship, 'normal', 1, true), 'D');
+});
+
+section('getEffectiveAtk');
+
+test('Cruiser base ATK with tech', () => {
+  const ship = { type: 'CA', baseAtk: 4, attackTech: 2, cloaking: 0, pointDefense: 0 };
+  assertEqual(getEffectiveAtk(ship, 'normal', 1, false, false, false), 6);
+});
+
+test('Asteroids nullifies ATK tech', () => {
+  const ship = { type: 'CA', baseAtk: 4, attackTech: 2, cloaking: 0, pointDefense: 0 };
+  assertEqual(getEffectiveAtk(ship, 'asteroids', 1, false, false, false), 4);
+});
+
+test('Fleet bonus adds +1', () => {
+  const ship = { type: 'CA', baseAtk: 4, attackTech: 0, cloaking: 0, pointDefense: 0 };
+  assertEqual(getEffectiveAtk(ship, 'normal', 1, true, false, false), 5);
+});
+
+test('Cloaked Raider gets +1 ATK in round 1', () => {
+  const ship = { type: 'R', baseAtk: 4, attackTech: 1, cloaking: 1, pointDefense: 0 };
+  assertEqual(getEffectiveAtk(ship, 'normal', 1, false, false, false), 6); // 4+1+1
+});
+
+test('Cloaked Raider no bonus if scanned', () => {
+  const ship = { type: 'R', baseAtk: 4, attackTech: 1, cloaking: 1, pointDefense: 0 };
+  assertEqual(getEffectiveAtk(ship, 'normal', 1, false, false, true), 5); // 4+1, no cloak bonus
+});
+
+test('Scout with Point Defense vs Fighter', () => {
+  const ship = { type: 'SC', baseAtk: 3, attackTech: 1, cloaking: 0, pointDefense: 2 };
+  assertEqual(getEffectiveAtk(ship, 'normal', 1, false, true, false), 6); // 3+1+2
+});
+
+test('Scout Point Defense only applies vs Fighters', () => {
+  const ship = { type: 'SC', baseAtk: 3, attackTech: 1, cloaking: 0, pointDefense: 2 };
+  assertEqual(getEffectiveAtk(ship, 'normal', 1, false, false, false), 4); // 3+1, no PD
+});
+
+section('getEffectiveDef');
+
+test('Cruiser DEF with tech', () => {
+  const ship = { baseDef: 1, defenseTech: 2 };
+  assertEqual(getEffectiveDef(ship, 'normal'), 3);
+});
+
+test('Nebula nullifies DEF tech', () => {
+  const ship = { baseDef: 1, defenseTech: 2 };
+  assertEqual(getEffectiveDef(ship, 'nebula'), 1);
+});
+
+section('selectTarget');
+
+test('prioritizes damaged ships', () => {
+  const enemies = [
+    { name: 'A', destroyed: false, isMine: false, isCarrier: false, isFighter: false, hull: 3, damage: 0, baseAtk: 6 },
+    { name: 'B', destroyed: false, isMine: false, isCarrier: false, isFighter: false, hull: 2, damage: 1, baseAtk: 4 },
+  ];
+  const target = selectTarget({}, enemies, 'normal');
+  assertEqual(target.name, 'B');
+});
+
+test('prioritizes ship closest to destruction', () => {
+  const enemies = [
+    { name: 'A', destroyed: false, isMine: false, isCarrier: false, isFighter: false, hull: 3, damage: 2, baseAtk: 5 },
+    { name: 'B', destroyed: false, isMine: false, isCarrier: false, isFighter: false, hull: 2, damage: 1, baseAtk: 6 },
+  ];
+  const target = selectTarget({}, enemies, 'normal');
+  assertEqual(target.name, 'A'); // 1 HP remaining vs 1 HP remaining, but A checked first due to sort stability
+});
+
+test('among undamaged, picks highest ATK', () => {
+  const enemies = [
+    { name: 'A', destroyed: false, isMine: false, isCarrier: false, isFighter: false, hull: 2, damage: 0, baseAtk: 4 },
+    { name: 'B', destroyed: false, isMine: false, isCarrier: false, isFighter: false, hull: 3, damage: 0, baseAtk: 6 },
+  ];
+  const target = selectTarget({}, enemies, 'normal');
+  assertEqual(target.name, 'B');
+});
+
+test('among same ATK, picks lowest hull', () => {
+  const enemies = [
+    { name: 'A', destroyed: false, isMine: false, isCarrier: false, isFighter: false, hull: 3, damage: 0, baseAtk: 5 },
+    { name: 'B', destroyed: false, isMine: false, isCarrier: false, isFighter: false, hull: 1, damage: 0, baseAtk: 5 },
+  ];
+  const target = selectTarget({}, enemies, 'normal');
+  assertEqual(target.name, 'B');
+});
+
+test('carriers protected while fighters exist', () => {
+  const enemies = [
+    { name: 'CV', destroyed: false, isMine: false, isCarrier: true, isFighter: false, hull: 1, damage: 0, baseAtk: 3 },
+    { name: 'F1', destroyed: false, isMine: false, isCarrier: false, isFighter: true, hull: 1, damage: 0, baseAtk: 5 },
+  ];
+  const target = selectTarget({}, enemies, 'normal');
+  assertEqual(target.name, 'F1');
+});
+
+test('carrier targetable when no fighters remain', () => {
+  const enemies = [
+    { name: 'CV', destroyed: false, isMine: false, isCarrier: true, isFighter: false, hull: 1, damage: 0, baseAtk: 3 },
+    { name: 'F1', destroyed: true, isMine: false, isCarrier: false, isFighter: true, hull: 1, damage: 1, baseAtk: 5 },
+  ];
+  const target = selectTarget({}, enemies, 'normal');
+  assertEqual(target.name, 'CV');
+});
+
+test('skips destroyed ships', () => {
+  const enemies = [
+    { name: 'A', destroyed: true, isMine: false, isCarrier: false, isFighter: false, hull: 1, damage: 1, baseAtk: 6 },
+    { name: 'B', destroyed: false, isMine: false, isCarrier: false, isFighter: false, hull: 1, damage: 0, baseAtk: 3 },
+  ];
+  const target = selectTarget({}, enemies, 'normal');
+  assertEqual(target.name, 'B');
+});
+
+test('returns null if no valid targets', () => {
+  const enemies = [
+    { name: 'A', destroyed: true, isMine: false, isCarrier: false, isFighter: false, hull: 1, damage: 1, baseAtk: 6 },
+  ];
+  const target = selectTarget({}, enemies, 'normal');
+  assertEqual(target, null);
+});
+
+// ══════════════════════════════════════════════════════════════════
+// Summary
+// ══════════════════════════════════════════════════════════════════
+results.innerHTML += `<div class="summary">${passed} passed, ${failed} failed</div>`;
+</script>
+</body>
+</html>
